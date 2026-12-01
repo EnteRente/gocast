@@ -6,6 +6,8 @@ import (
 	"mime"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +204,55 @@ func TestContentDisposition(t *testing.T) {
 func restoreGlobals(t *testing.T) {
 	key, proto, port, admin := jwtPubKey, originProto, originPort, adminToken
 	t.Cleanup(func() { jwtPubKey, originProto, originPort, adminToken = key, proto, port, admin })
+}
+
+func TestAudioVODPlayback(t *testing.T) {
+	restoreGlobals(t)
+	oldPath, oldServer := vodPath, vodFileServer
+	t.Cleanup(func() { vodPath, vodFileServer = oldPath, oldServer })
+	vodPath = t.TempDir()
+	vodFileServer = http.FileServer(http.Dir(vodPath))
+
+	const camera = "7/STREAM_VERSION_CAMERA"
+	const audio = camera + "/audio/98b55260-a92b-4457-a18c-caf60bf3b148"
+	const playlist = "/vod/" + audio + "/playlist.m3u8"
+	dir := filepath.Join(vodPath, audio)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "playlist.m3u8"), []byte("#EXTM3U\n00000.ts\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "00000.ts"), []byte("audio segment"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	token, err := prepareJWT(time.Hour, "http://edge"+playlist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		vodHandler(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w
+	}
+	w := get(playlist + "?jwt=" + token)
+	if w.Code != http.StatusOK {
+		t.Fatalf("playlist status = %d", w.Code)
+	}
+	segment := strings.TrimSpace(strings.TrimPrefix(w.Body.String(), "#EXTM3U\n"))
+	w = get("/vod/" + audio + "/" + segment)
+	if w.Code != http.StatusOK || w.Body.String() != "audio segment" {
+		t.Fatalf("segment status = %d, body = %q", w.Code, w.Body)
+	}
+	for _, path := range []string{
+		"/vod/" + camera + "/playlist.m3u8?jwt=" + token,
+		"/vod/7/STREAM_VERSION_PRESENTATION/playlist.m3u8?jwt=" + token,
+		playlist + "?jwt=" + token + "&download=1&probe=1",
+	} {
+		if got := get(path).Code; got != http.StatusForbidden {
+			t.Errorf("request outside audio playback returned %d, want 403", got)
+		}
+	}
 }
 
 const liveURL = "http://edge/vm123.cit.tum.de/42/STREAM_VERSION_COMBINED/playlist.m3u8"
