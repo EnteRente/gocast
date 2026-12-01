@@ -46,13 +46,15 @@ func (a *API) GetStreamWatch(ctx context.Context, req *protobuf.GetStreamWatchRe
 	// is what the edge checks, so it is decided before signing. v1 let anonymous
 	// callers have it too whenever the course allowed downloads.
 	canDownload := stream.IsDownloadable() && ((course.DownloadsEnabled && signedIn) || isAdmin)
-	if err := tools.SetSignedPlaylistsForCourse(&stream, user, course.Slug, canDownload); err != nil {
+	// Audio renditions refer to the stored source URL, before the viewer's JWT is added.
+	signed := stream
+	if err := tools.SetSignedPlaylistsForCourse(&signed, user, course.Slug, canDownload); err != nil {
 		// Unsigned playlists are refused by the edge, so the page will show an error
 		// where the player should be, which is what v1 did too.
 		a.log.Warn("can't sign playlists", "err", err, "stream", stream.ID)
 	}
 
-	sources := watchSources(&stream, &course)
+	sources := watchSources(&signed, &course)
 	watch := &protobuf.StreamWatch{
 		Stream:  watchStream(&stream, hall),
 		Course:  watchCourse(&course),
@@ -78,6 +80,7 @@ func (a *API) GetStreamWatch(ctx context.Context, req *protobuf.GetStreamWatchRe
 	watch.DefaultLayout = defaultLayout(watch.Views, watch.SplitAvailable, user)
 
 	if stream.Recording && !stream.LiveNow {
+		a.addWatchAudio(ctx, &stream, user, watch.Views)
 		watch.Silences = watchSilences(&stream)
 		// Offsets are milliseconds and absolute positions: the cut editor stored the
 		// end as the position, not as a duration.
@@ -225,6 +228,31 @@ func watchViews(s *model.Stream, sources []watchSource) []*protobuf.WatchView {
 		views = append(views, view)
 	}
 	return views
+}
+
+func (a *API) addWatchAudio(ctx context.Context, stream *model.Stream, user *model.User, views []*protobuf.WatchView) {
+	if len(views) == 0 {
+		return
+	}
+	playlists, err := a.dao.StreamsDao.GetAudioVODPlaylists(ctx, stream)
+	if err != nil {
+		a.log.Warn("can't load audio playlists", "err", err, "stream", stream.ID)
+		return
+	}
+	for _, view := range views {
+		playlist := playlists[recordingVersions[view.Kind]]
+		if playlist == "" {
+			continue
+		}
+		claims := tools.NewViewerPlaylistClaims(stream, user, playlist)
+		token, err := claims.Sign()
+		if err != nil {
+			a.log.Warn("can't sign audio playlist", "err", err, "stream", stream.ID, "kind", view.Kind)
+			continue
+		}
+		signed := playlist + "?jwt=" + token
+		view.AudioPlaylistUrl = &signed
+	}
 }
 
 func watchDownloads(sources []watchSource) []*protobuf.WatchDownload {

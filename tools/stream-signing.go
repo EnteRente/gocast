@@ -26,6 +26,20 @@ type JWTPlaylistClaims struct {
 	FileName string `json:",omitempty"`
 }
 
+// NewViewerPlaylistClaims is for a source the caller has already authorized.
+// Playback tokens carry the same viewer and lecture IDs for video and audio.
+func NewViewerPlaylistClaims(s *model.Stream, user *model.User, playlist string) JWTPlaylistClaims {
+	claims := JWTPlaylistClaims{
+		Playlist: playlist,
+		StreamID: fmt.Sprintf("%d", s.ID),
+		CourseID: fmt.Sprintf("%d", s.CourseID),
+	}
+	if user != nil {
+		claims.UserID = user.ID
+	}
+	return claims
+}
+
 // Sign issues the same seven-hour playback credential for viewers and post-processing jobs.
 func (claims *JWTPlaylistClaims) Sign() (string, error) {
 	key := Cfg.GetJWTKey()
@@ -100,19 +114,9 @@ func SetSignedPlaylistsForCourse(s *model.Stream, user *model.User, courseSlug s
 			continue
 		}
 
-		var userid uint
-		userid = 0
-		if user != nil {
-			userid = user.ID
-		}
-		claims := &JWTPlaylistClaims{
-			UserID:   userid,
-			Playlist: playlist.Playlist,
-			Download: allowDownloading,
-			StreamID: fmt.Sprintf("%d", s.ID),
-			CourseID: fmt.Sprintf("%d", s.CourseID),
-		}
+		claims := NewViewerPlaylistClaims(s, user, playlist.Playlist)
 		if allowDownloading {
+			claims.Download = true
 			claims.FileName = DownloadFileName(courseSlug, s, playlist.Type)
 		}
 		str, err := claims.Sign()

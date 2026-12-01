@@ -1,16 +1,20 @@
 package apiv2
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 	"google.golang.org/grpc/codes"
 	"gorm.io/gorm"
@@ -40,6 +44,8 @@ type watchEnv struct {
 	stream   *model.Stream
 	course   *model.Course
 	hall     *model.LectureHall
+	audio    map[model.StreamVersion]string
+	audioErr error
 	progress *mock_dao.MockProgressDao
 	subs     *mock_dao.MockSubtitlesDao
 	react    *mock_dao.MockStreamReactionDao
@@ -73,6 +79,9 @@ func newWatchEnv(t *testing.T) *watchEnv {
 		audits:   mock_dao.NewMockAuditDao(ctrl),
 	}
 	streams := mock_dao.NewMockStreamsDao(ctrl)
+	streams.EXPECT().GetAudioVODPlaylists(gomock.Any(), env.stream).DoAndReturn(func(context.Context, *model.Stream) (map[model.StreamVersion]string, error) {
+		return env.audio, env.audioErr
+	}).AnyTimes()
 	streams.EXPECT().GetStreamByID(gomock.Any(), gomock.Any()).DoAndReturn(func(_ any, id string) (model.Stream, error) {
 		if id != "7" {
 			return model.Stream{}, gorm.ErrRecordNotFound
@@ -188,8 +197,11 @@ func TestGetStreamWatchPolicy(t *testing.T) {
 				env.progress.EXPECT().LoadProgress(c.user.ID, []uint{7}).Return(nil, nil).AnyTimes()
 			}
 			env.subs.EXPECT().GetLanguagesByStreamID(gomock.Any(), uint(7)).Return(nil, nil).AnyTimes()
-			_, err := env.api.GetStreamWatch(asCaller(c.user), &protobuf.GetStreamWatchRequest{StreamId: 7, Slug: c.slug})
+			watch, err := env.api.GetStreamWatch(asCaller(c.user), &protobuf.GetStreamWatchRequest{StreamId: 7, Slug: c.slug})
 			wantChatCode(t, err, c.want)
+			if c.want != codes.OK {
+				require.Nil(t, watch)
+			}
 		})
 	}
 
@@ -198,6 +210,65 @@ func TestGetStreamWatchPolicy(t *testing.T) {
 		_, err := env.api.GetStreamWatch(asCaller(nil), &protobuf.GetStreamWatchRequest{StreamId: 99, Slug: "gbs"})
 		wantChatCode(t, err, codes.NotFound)
 	})
+}
+
+func TestGetStreamWatchAudio(t *testing.T) {
+	env := newWatchEnv(t)
+	env.course.Visibility, env.course.DownloadsEnabled = "public", true
+	env.subs.EXPECT().GetLanguagesByStreamID(gomock.Any(), uint(7)).Return(nil, nil).AnyTimes()
+	env.progress.EXPECT().LoadProgress(gomock.Any(), []uint{7}).Return(nil, nil).AnyTimes()
+	env.audio = map[model.StreamVersion]string{
+		model.COMB: "https://edge/vod/7/STREAM_VERSION_COMBINED/audio/first/playlist.m3u8",
+		model.CAM:  "https://edge/vod/7/STREAM_VERSION_CAMERA/audio/second/playlist.m3u8",
+		model.PRES: "https://edge/vod/7/STREAM_VERSION_PRESENTATION/audio/third/playlist.m3u8",
+	}
+	// Legacy video and generated audio can be served by different hosts.
+	env.stream.PlaylistUrlCAM = "https://stream.lrz.de/archive/camera/playlist.m3u8"
+	for _, viewer := range []*model.User{nil, student} {
+		w := env.mustWatch(t, viewer)
+		require.Len(t, w.Views, 3)
+		for i, version := range []model.StreamVersion{model.COMB, model.PRES, model.CAM} {
+			playlist := env.audio[version]
+			u, err := url.Parse(w.Views[i].GetAudioPlaylistUrl())
+			require.NoError(t, err)
+			claims := &tools.JWTPlaylistClaims{}
+			_, err = jwt.ParseWithClaims(u.Query().Get("jwt"), claims, func(*jwt.Token) (any, error) {
+				return &tools.Cfg.GetJWTKey().PublicKey, nil
+			})
+			require.NoError(t, err)
+			u.RawQuery = ""
+			require.Equal(t, playlist, u.String())
+			require.Equal(t, playlist, claims.Playlist)
+			require.Equal(t, "7", claims.StreamID)
+			require.Equal(t, "1", claims.CourseID)
+			var uid uint
+			if viewer != nil {
+				uid = viewer.ID
+			}
+			require.Equal(t, uid, claims.UserID)
+			require.NotNil(t, claims.ExpiresAt)
+			require.WithinDuration(t, time.Now().Add(7*time.Hour), claims.ExpiresAt.Time, 2*time.Second)
+			require.False(t, claims.Download)
+		}
+	}
+
+	env.course.SetSourcePreference([]model.SourcePreference{{LectureHallID: 3, SourceMode: model.SourceModeCAMOnly}})
+	w := env.mustWatch(t, student)
+	require.Len(t, w.Views, 1)
+	require.Equal(t, env.stream.PlaylistUrlCAM, w.Views[0].PlaylistUrl)
+	require.NotEmpty(t, w.Views[0].GetAudioPlaylistUrl())
+	require.Len(t, w.Downloads, 1)
+	require.Equal(t, w.Views[0].PlaylistUrl+"&download=1", w.Downloads[0].Url)
+
+	env.stream.LiveNow = true
+	require.Nil(t, env.mustWatch(t, student).Views[0].AudioPlaylistUrl)
+	env.stream.LiveNow = false
+	delete(env.audio, model.CAM)
+	require.Nil(t, env.mustWatch(t, student).Views[0].AudioPlaylistUrl)
+	env.audioErr = context.DeadlineExceeded
+	w = env.mustWatch(t, student)
+	require.Nil(t, w.Views[0].AudioPlaylistUrl)
+	require.Equal(t, env.stream.PlaylistUrlCAM, w.Views[0].PlaylistUrl)
 }
 
 func TestGetStreamWatchViews(t *testing.T) {
