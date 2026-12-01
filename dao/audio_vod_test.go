@@ -119,3 +119,40 @@ func TestAudioVODIgnoresObsoleteSource(t *testing.T) {
 		})
 	}
 }
+
+func TestGetAudioVODPlaylists(t *testing.T) {
+	d, streams := audioTestDAO(t)
+	ctx := t.Context()
+	stream := model.Stream{Model: gorm.Model{ID: 1}, Recording: true, PlaylistUrlCAM: "camera", PlaylistUrlPRES: "presentation"}
+	require.NoError(t, streams.Create(&audioTestStream{Model: stream.Model, Recording: true,
+		PlaylistUrlCAM: stream.PlaylistUrlCAM, PlaylistUrlPRES: stream.PlaylistUrlPRES}).Error)
+	check := func(want map[model.StreamVersion]string) {
+		t.Helper()
+		got, err := d.GetAudioVODPlaylists(ctx, &stream)
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+
+	empty := map[model.StreamVersion]string{}
+	check(empty)
+	cam := model.AudioJob{StreamID: stream.ID, Version: model.CAM, Generation: "first"}
+	pres := model.AudioJob{StreamID: stream.ID, Version: model.PRES, Generation: "first"}
+	require.NoError(t, d.BeginAudioVOD(ctx, cam))
+	require.NoError(t, d.BeginAudioVOD(ctx, pres))
+	require.NoError(t, d.FinishAudioVOD(ctx, pres, model.AudioAbsent, ""))
+	check(empty)
+
+	published := map[model.StreamVersion]string{model.CAM: "camera-audio"}
+	require.NoError(t, d.FinishAudioVOD(ctx, cam, model.AudioReady, "camera-audio"))
+	check(published)
+	cam.Generation = "retry"
+	require.NoError(t, d.BeginAudioVOD(ctx, cam))
+	check(published)
+	require.NoError(t, d.FinishAudioVOD(ctx, cam, model.AudioFailed, ""))
+	check(published)
+
+	stream.ID = 2
+	check(empty)
+	stream.ID, stream.PlaylistUrlCAM = 1, "replacement"
+	check(empty)
+}
