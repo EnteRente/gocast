@@ -4,7 +4,7 @@ import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { installClip, type Clip, type ClipHandle } from "@/lib/player/clip";
 import { centrePlayToggle, labelControlsWithHotkeys, type ComponentLike } from "@/lib/player/controls";
 import { attachContextMenu } from "@/lib/player/context-menu";
-import { createController } from "@/lib/player/controller";
+import { createController, type PlaybackSnapshot } from "@/lib/player/controller";
 import { attachHotkeys, type Hotkey } from "@/lib/player/hotkeys";
 import { attachHoldSpeed } from "@/lib/player/hold-speed";
 import { resetRateAtLiveEdge, type LiveTrackerLike } from "@/lib/player/live";
@@ -47,6 +47,10 @@ const props = withDefaults(
     src: string;
     poster?: string;
     autoplay?: boolean;
+    /** Use the compact audio control bar for an audio-only HLS source. */
+    audioOnly?: boolean;
+    /** Continue the previous rendition on the recording's clock. */
+    resume?: PlaybackSnapshot;
     /** A live stream: shows the live UI and returns to 1x at the live edge. */
     live?: boolean;
     /** The speeds menu. Without it there is no menu. */
@@ -82,6 +86,8 @@ const props = withDefaults(
   {
     poster: "",
     autoplay: false,
+    audioOnly: false,
+    resume: undefined,
     live: false,
     playbackRates: undefined,
     skipSeconds: 0,
@@ -105,6 +111,8 @@ const emit = defineEmits<{
   timeupdate: [seconds: number];
   /** Seconds, once the player knows the recording's length. */
   loadedmetadata: [seconds: number];
+  /** The source failed and the player has finished trying to recover. */
+  unavailable: [];
 }>();
 
 // video.js takes over the element it is given and removes it on dispose(), which
@@ -149,19 +157,20 @@ async function create(): Promise<void> {
   // Unmounted while the chunk was loading.
   if (!mounted || !host.value) return;
 
-  const video = document.createElement("video");
-  video.className = "video-js vjs-big-play-centered";
-  video.setAttribute("aria-label", "Video player");
-  el.appendChild(video);
+  const media = document.createElement(props.audioOnly ? "audio" : "video");
+  media.className = "video-js vjs-big-play-centered";
+  media.setAttribute("aria-label", props.audioOnly ? "Audio player" : "Video player");
+  el.appendChild(media);
 
   const skip = props.skipSeconds > 0 ? props.skipSeconds : 0;
   const options: Record<string, unknown> = {
     controls: true,
     fluid: true,
     preload: "metadata",
-    autoplay: props.autoplay,
+    autoplay: props.resume ? !props.resume.paused : props.autoplay,
     poster: props.poster || undefined,
   };
+  if (props.audioOnly) options.audioOnlyMode = true;
   if (props.live) options.liveui = true;
   if (props.playbackRates) options.playbackRates = menuRates(props.playbackRates, videojs.browser.IS_SAFARI);
   const controlBar: Record<string, unknown> = {};
@@ -173,7 +182,7 @@ async function create(): Promise<void> {
   // iOS plays text in its own renderer; the tracks added below feed that one.
   if (props.subtitles) options.html5 = { nativeTextTracks: videojs.browser.IS_IOS };
 
-  const created = videojs(video, options);
+  const created = videojs(media, options);
   player = created;
   const p = created as unknown as PlayerLike;
   const extras = created as unknown as PlayerExtras;
@@ -194,8 +203,10 @@ async function create(): Promise<void> {
     () => ({ src: props.src, type: HLS }),
     () => {
       failed.value = "The recording could not be loaded.";
+      emit("unavailable");
     },
-    { isIOS: videojs.browser.IS_IOS, live: props.live },
+    // The watch page can immediately fall back to video when an audio rendition fails.
+    { isIOS: videojs.browser.IS_IOS, live: props.live, delays: props.audioOnly ? [] : undefined },
   );
   cleanups.push(recovery.dispose);
 
@@ -208,19 +219,26 @@ async function create(): Promise<void> {
   // The clip goes in before anything that reads times, so they all see its clock.
   setClip(props.clip);
 
-  if (props.persist) {
+  if (props.resume) {
+    p.volume(props.resume.volume);
+    p.muted(props.resume.muted);
+    p.playbackRate(props.resume.rate);
+  } else if (props.persist) {
     applyStoredSettings(p, { live: props.live, rate: props.rate });
   } else if (props.rate !== undefined) {
     p.playbackRate(resolveRate(props.rate, props.live));
   }
-  if (props.persist || props.rate !== undefined) cleanups.push(keepRateAcrossSources(p));
+  if (props.persist || props.rate !== undefined || props.resume) cleanups.push(keepRateAcrossSources(p));
   const hold = props.holdToFast ? attachHoldSpeed(p) : null;
   if (hold) cleanups.push(hold.dispose);
   if (props.persist) cleanups.push(persistSettings(p, { live: props.live, ignoreRate: () => !!hold?.active() }));
 
   if (props.live && extras.liveTracker) cleanups.push(resetRateAtLiveEdge(p, extras.liveTracker));
-  if (props.startTime !== undefined && props.startTime > 0) {
-    cleanups.push(applyStartTime(p, props.startTime, videojs.browser.IS_IOS));
+  const startTime = props.resume
+    ? (clipHandle?.toClipTime(props.resume.recordingTime) ?? props.resume.recordingTime)
+    : props.startTime;
+  if (startTime !== undefined && startTime > 0) {
+    cleanups.push(applyStartTime(p, startTime, videojs.browser.IS_IOS));
   }
   if (skip) centrePlayToggle(extras.controlBar);
   let extraHotkeys = props.extraHotkeys;
@@ -319,13 +337,12 @@ onMounted(() => {
 });
 watch(() => props.src, load);
 watch(
-  () => props.clip,
-  (clip) => {
-    setClip(clip);
+  [() => props.clip?.start, () => props.clip?.end],
+  () => {
+    setClip(props.clip);
     // Back to the new clip's start, rather than wherever the old one left the playhead.
     if (player) player.currentTime(props.startTime ?? 0);
   },
-  { deep: true },
 );
 watch(() => props.subtitles, setSubtitles, { deep: true });
 watch(() => props.quality, (quality) => controller.api.setQualityPreference(quality));
