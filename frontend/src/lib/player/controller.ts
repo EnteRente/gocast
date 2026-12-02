@@ -21,6 +21,15 @@ export const PLAYER_EVENTS = [
 ] as const;
 export type PlayerEvent = (typeof PLAYER_EVENTS)[number];
 
+/** Playback to carry to another rendition of the same recording. */
+export interface PlaybackSnapshot {
+  recordingTime: number;
+  paused: boolean;
+  rate: number;
+  volume: number;
+  muted: boolean;
+}
+
 /** What a parent that coordinates players (the split view) drives. Times are clip time. */
 export interface PlayerController {
   play(): Promise<void>;

@@ -118,6 +118,44 @@ describe("VideoPlayer", () => {
     expect(state.options).toMatchObject({ poster: "/p.jpg", autoplay: true, controls: true });
   });
 
+  it("uses audio controls and reports an unavailable audio rendition immediately", async () => {
+    const w = await mountPlayer({ audioOnly: true });
+    expect(w.get("audio").attributes("aria-label")).toBe("Audio player");
+    expect(state.options).toMatchObject({ audioOnlyMode: true });
+    const code = state.errorCode;
+    try {
+      state.errorCode = 2;
+      state.fake.player.trigger("error");
+      expect(w.emitted("unavailable")).toHaveLength(1);
+    } finally {
+      state.errorCode = code;
+      w.unmount();
+    }
+  });
+
+  it.each([true, false])("restores a clipped recording after metadata, paused=%s", async (paused) => {
+    localStorage.setItem("volume", "0.9");
+    const w = await mountPlayer({
+      resume: { recordingTime: 56, paused, rate: 1.5, volume: 0.3, muted: true },
+      clip: { start: 40, end: 80 }, persist: true, startTime: 4, rate: 2,
+    });
+    expect(state.options).toMatchObject({ autoplay: !paused });
+    expect(state.fake.state).toMatchObject({ time: 40, rate: 1.5, volume: 0.3, muted: true });
+    state.fake.state.duration = 100;
+    state.fake.player.trigger("loadedmetadata");
+    expect(state.fake.state.time).toBe(56);
+    expect(api(w).getCurrentTime()).toBe(16);
+    w.unmount();
+  });
+
+  it("keeps the playhead when a watch refresh returns the same cut", async () => {
+    const w = await mountPlayer({ clip: { start: 5, end: 30 } });
+    api(w).seek(12);
+    await w.setProps({ clip: { start: 5, end: 30 } });
+    expect(api(w).getCurrentTime()).toBe(12);
+    w.unmount();
+  });
+
   it("is a plain player unless a feature is asked for", async () => {
     await mountPlayer();
     expect(state.options).toEqual({

@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import VideoPlayer from "@/components/player/VideoPlayer.vue";
 import { WatchViewKind, type WatchView } from "@/gen/server/apiv2_pb";
 import type { Clip } from "@/lib/player/clip";
-import type { PlayerController } from "@/lib/player/controller";
+import type { PlaybackSnapshot, PlayerController } from "@/lib/player/controller";
 import type { Hotkey } from "@/lib/player/hotkeys";
 import type { QualityPreference } from "@/lib/player/quality";
 import type { SpriteSource } from "@/lib/player/sprites";
@@ -36,6 +36,7 @@ const props = withDefaults(
     live?: boolean;
     clip?: Clip;
     startTime?: number;
+    resume?: PlaybackSnapshot;
     rate?: number;
     persist?: boolean;
     holdToFast?: boolean;
@@ -62,6 +63,7 @@ const props = withDefaults(
     live: false,
     clip: undefined,
     startTime: undefined,
+    resume: undefined,
     rate: undefined,
     persist: false,
     holdToFast: false,
@@ -306,6 +308,7 @@ function forwardActivity(e: MouseEvent): void {
           :live="live"
           :clip="clip"
           :start-time="startTime"
+          :resume="resume"
           :rate="rate"
           :persist="persist"
           :hold-to-fast="holdToFast"
@@ -353,7 +356,7 @@ function forwardActivity(e: MouseEvent): void {
         :aria-hidden="cam === 0 ? 'true' : undefined"
         data-testid="split-camera"
       >
-        <VideoPlayer ref="follower" :src="camera.playlistUrl" :live="live" :clip="clip" :start-time="startTime" :quality="quality" />
+        <VideoPlayer ref="follower" :src="camera.playlistUrl" :live="live" :clip="clip" :start-time="resume ? undefined : startTime" :quality="quality" />
       </div>
     </div>
   </div>

@@ -115,6 +115,14 @@ describe("hotkeys", () => {
     expect(page.state.paused).toBe(false);
   });
 
+  it("leaves Space on a watch page button to activate the button", () => {
+    const { state } = setup("page");
+    const button = document.body.appendChild(document.createElement("button"));
+    button.focus();
+    expect(press(button, " ").defaultPrevented).toBe(false);
+    expect(state.paused).toBe(true);
+  });
+
   it("does not take arrow keys from an open menu", () => {
     const { state, el } = setup();
     const menu = document.createElement("div");
