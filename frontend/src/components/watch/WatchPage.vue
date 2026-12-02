@@ -20,10 +20,12 @@ import { WatchViewKind } from "@/gen/server/apiv2_pb";
 import { canonicalUrl, useCanonicalLink } from "@/lib/canonical-link";
 import { singleRouteParam } from "@/lib/route-query";
 import { fetchConfig } from "@/lib/config";
+import type { PlaybackSnapshot } from "@/lib/player/controller";
 import { bookmarkHotkey } from "@/lib/player/hotkeys";
 import { parseNumberParam } from "@/lib/player/start-time";
 import {
   WatchLayout as Layout,
+  audioViewForLayout,
   layoutSegment,
   offsetsToClip,
   parseLayoutSegment,
@@ -142,10 +144,31 @@ const layout = computed(() => (data.value ? resolveLayout(data.value, requested.
 const view = computed(() => (data.value ? viewForLayout(data.value, layout.value) : undefined));
 const clip = computed(() => (data.value ? offsetsToClip(data.value) : undefined));
 const live = computed(() => phase.value === "live");
+const audioView = computed(() => data.value && audioViewForLayout(data.value, layout.value));
+const audioOnly = ref(false);
+const audioSrc = computed(() => audioOnly.value ? audioView.value?.audioPlaylistUrl : undefined);
+const playerView = computed(() => audioSrc.value ? audioView.value : view.value);
+const audioNotice = ref("");
+
+function toggleAudio(): void {
+  audioNotice.value = "";
+  audioOnly.value = !audioOnly.value;
+}
+
+function returnToVideo(): void {
+  if (!audioOnly.value) return;
+  audioOnly.value = false;
+  audioNotice.value = "Audio only is unavailable. Switched back to video.";
+}
+
+watch(audioView, (available) => {
+  if (!available) returnToVideo();
+});
 
 function setLayout(next: Layout): void {
   const segment = layoutSegment(next);
   if (!segment) return;
+  audioNotice.value = "";
   void router.push({ path: `/w/${props.slug}/${props.streamId}/${segment}`, query: route.query });
 }
 
@@ -192,10 +215,35 @@ const subtitles = computed(() => (data.value ? subtitleTracks(data.value) : []))
 const playbackRates = computed(() => playbackRatesFor(auth.user));
 const skipSeconds = computed(() => skipSecondsFor(auth.user));
 
-/** What remounts the player: another layout, or the stream going live/stopping. */
-const playerKey = computed(() => `${layout.value}:${phase.value}`);
-
+const playerKey = computed(() => {
+  const key = `${phase.value}:${layout.value}`;
+  if (phase.value !== "vod") return key;
+  if (audioSrc.value) return `${key}:audio:${audioSrc.value}`;
+  if (layout.value !== Layout.SPLIT) return `${key}:${view.value?.playlistUrl}`;
+  // A watch refresh can renew either of the split players' signed URLs.
+  const pair = data.value?.views.filter((v) => v.kind === WatchViewKind.PRESENTATION || v.kind === WatchViewKind.CAMERA);
+  return `${key}:${pair?.map((v) => v.playlistUrl).join("|")}`;
+});
 const controller = shallowRef<WatchController | null>(null);
+const resume = shallowRef<PlaybackSnapshot>();
+const metadataReady = ref(false);
+
+watch([phase, playerKey], ([next], [previous]) => {
+  const c = controller.value;
+  if (next !== "vod" || previous !== "vod") {
+    resume.value = undefined;
+  } else if (metadataReady.value && c) {
+    resume.value = {
+      recordingTime: c.toRecordingTime(c.getCurrentTime()),
+      paused: c.isPaused(),
+      rate: c.getRate(),
+      volume: c.getVolume(),
+      muted: c.isMuted(),
+    };
+  }
+  // A second switch before metadata arrives must carry the last usable position.
+  metadataReady.value = false;
+});
 
 // Reaching the end marks the lecture watched. Once per page view, not per player: a
 // layout change remounts the player, and replaying must not report again.
@@ -256,7 +304,7 @@ const extraHotkeys = computed(() =>
 );
 
 function setSplitController(el: unknown): void {
-  if (el) controller.value = el as WatchController;
+  controller.value = el as WatchController | null;
 }
 
 // ------------------------------------------------------------ document title
@@ -343,13 +391,14 @@ provide(watchContextKey, context);
       </div>
 
       <SplitView
-        v-else-if="layout === Layout.SPLIT"
+        v-else-if="layout === Layout.SPLIT && !audioSrc"
         :key="playerKey"
         :ref="setSplitController"
         :views="data.views"
         :live="live"
         :clip="clip"
         :start-time="startTime"
+        :resume="resume"
         :rate="rate"
         :subtitles="subtitles"
         :sprites="sprites"
@@ -363,14 +412,17 @@ provide(watchContextKey, context);
         :stream-id="streamId"
         :report-progress="phase === 'vod' && data.viewer?.signedIn === true"
         :recording-duration="data.stream?.duration"
+        @loadedmetadata="metadataReady = true"
         @ended="watchedMarker.fire()"
       />
 
       <WatchPlayer
-        v-else-if="view"
+        v-else-if="playerView"
         :key="playerKey"
         :stream-id="streamId"
-        :view="view"
+        :view="playerView"
+        :audio-src="audioSrc"
+        :resume="resume"
         :live="live"
         :subtitles="subtitles"
         :clip="clip"
@@ -383,6 +435,8 @@ provide(watchContextKey, context);
         :recording-duration="data.stream?.duration"
         :extra-hotkeys="extraHotkeys"
         @controller="controller = $event"
+        @loadedmetadata="metadataReady = true"
+        @unavailable="returnToVideo"
         @ended="watchedMarker.fire()"
       >
         <template #seekbar="{ container }">
@@ -437,10 +491,14 @@ provide(watchContextKey, context);
         :viewer="data.viewer"
         :layout="layout"
         :live="live"
+        :audio-playlist-url="audioView?.audioPlaylistUrl"
+        :audio-only="!!audioSrc"
         :controller="controller ?? undefined"
         :user-name="auth.user?.name"
         @select-layout="setLayout($event.layout)"
+        @toggle-audio="toggleAudio"
       />
+      <p v-if="phase === 'vod' && audioNotice" class="text-4 mt-2 text-sm" role="status">{{ audioNotice }}</p>
     </template>
 
     <template #description>

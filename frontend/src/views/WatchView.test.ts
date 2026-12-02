@@ -8,6 +8,7 @@ import WatchView from "./WatchView.vue";
 import { StreamWatchSchema, WatchLayout as L, WatchViewKind as K } from "@/gen/server/apiv2_pb";
 import { ApiError } from "@/lib/api";
 import { useAuthStore } from "@/stores/auth";
+import { useWatchStore } from "@/stores/watch";
 
 const { fetchStreamWatch, holder } = vi.hoisted(() => ({
   fetchStreamWatch: vi.fn(),
@@ -23,7 +24,6 @@ vi.mock("@/stores/streamRealtime", async () => {
 });
 // The regions below have their own tests; here they only need to not call the API.
 vi.mock("@/components/watch/panels/WatchSidebar.vue", () => ({ default: { template: "<div data-testid='sidebar' />" } }));
-vi.mock("@/components/watch/actions/WatchActionBar.vue", () => ({ default: { template: "<div data-testid='action-bar' />" } }));
 vi.mock("@/components/watch/seekbar/SeekbarOverlay.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("@/components/watch/admin/WatchAdminStrip.vue", () => ({ default: { template: "<div data-testid='admin-strip' />" } }));
 vi.mock("@/components/watch/split/SplitView.vue", () => ({ default: { template: "<div data-testid='split' />" } }));
@@ -34,7 +34,7 @@ vi.mock("@/lib/watch-actions", async (orig) => ({
 }));
 vi.mock("@/components/chat/ChatPanel.vue", () => ({ default: { template: "<div data-testid='chat' />" } }));
 vi.mock("@/components/watch/WatchPlayer.vue", () => ({
-  default: { props: ["view", "live", "startTime", "clip"], template: "<div data-testid='player' :data-src='view.playlistUrl' :data-live='live' :data-start='startTime' />" },
+  default: { props: ["view", "audioSrc", "live", "startTime", "clip"], template: "<div data-testid='player' :data-src='audioSrc ?? view.playlistUrl' :data-live='live' :data-start='startTime' />" },
 }));
 
 function watchData(init: Record<string, unknown> = {}) {
@@ -145,6 +145,38 @@ describe("WatchView", () => {
   it("shows ended without a recording", async () => {
     fetchStreamWatch.mockResolvedValue(watchData({ stream: { id: 7, displayName: "Intro", ended: true }, views: [] }));
     expect((await open()).find("[data-testid=ended]").exists()).toBe(true);
+  });
+
+  it("offers audio after the recording and its rendition arrive, and returns to video if the rendition goes away", async () => {
+    const vod = watchData({ viewer: {}, views: [{ kind: K.CAMERA, playlistUrl: "video.m3u8" }] });
+    fetchStreamWatch.mockResolvedValue(watchData({ viewer: {}, stream: { liveNow: true } }));
+    const w = await open("/w/c/7/CAM");
+    const toggle = () => w.find("button[aria-pressed]");
+    expect(toggle().exists()).toBe(false);
+    fetchStreamWatch.mockResolvedValue(vod);
+    holder.chat.live = false;
+    await flushPromises();
+    expect(toggle().exists()).toBe(false);
+
+    const audio = watchData({ viewer: {}, views: [{ ...vod.views[0], audioPlaylistUrl: "audio.m3u8" }] });
+    const refresh = () => useWatchStore().load("c", 7, { quiet: true, signedIn: async () => false });
+    fetchStreamWatch.mockResolvedValue(audio);
+    await refresh();
+    await toggle().trigger("click");
+    expect(w.get("[data-testid=player]").attributes("data-src")).toBe("audio.m3u8");
+    fetchStreamWatch.mockResolvedValue(vod);
+    await refresh();
+    expect(toggle().exists()).toBe(false);
+    expect(w.get("[data-testid=player]").attributes("data-src")).toBe("video.m3u8");
+
+    fetchStreamWatch.mockResolvedValue(audio);
+    await refresh();
+    await toggle().trigger("click");
+    await w.vm.$router.push("/w/c/8/CAM");
+    await flushPromises();
+    expect(toggle().attributes("aria-pressed")).toBe("false");
+    expect(w.get("[data-testid=player]").attributes("data-src")).toBe("video.m3u8");
+    w.unmount();
   });
 
   it.each([
