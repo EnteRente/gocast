@@ -119,11 +119,14 @@ func TestRequestUpload_NoRunner(t *testing.T) {
 }
 
 func TestHandleVODReady(t *testing.T) {
+	const playlist = "http://edge/vod/5/x/playlist.m3u8"
+	const revision = "decdc544-ea52-4791-a864-774159f88db2"
 	notification := func(v protobuf.StreamVersion) *protobuf.VODReadyNotification {
 		return &protobuf.VODReadyNotification{
-			Stream:        &protobuf.StreamInfo{Id: ptr.Take(uint64(5))},
-			StreamVersion: ptr.Take(v),
-			Url:           ptr.Take("http://edge/vod/5/x/playlist.m3u8"),
+			Stream:         &protobuf.StreamInfo{Id: ptr.Take(uint64(5))},
+			StreamVersion:  ptr.Take(v),
+			Url:            ptr.Take(playlist),
+			SourceRevision: ptr.Take(revision),
 		}
 	}
 
@@ -133,35 +136,39 @@ func TestHandleVODReady(t *testing.T) {
 		streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, CourseID: 3}, nil)
 		coursesDao := mock_dao.NewMockCoursesDao(ctrl)
 		coursesDao.EXPECT().GetCourseById(gomock.Any(), uint(3)).Return(model.Course{VodPrivate: true}, nil)
-		var saved model.Stream
-		streamsDao.EXPECT().SaveStream(gomock.Any()).DoAndReturn(func(s *model.Stream) error { saved = *s; return nil })
-		streamsDao.EXPECT().RemoveTranscodingProgress(gomock.Any(), uint(5)).Return(nil)
+		audio := &model.AudioJob{StreamID: 5, Version: model.CAM, Generation: revision}
+		streamsDao.EXPECT().SaveVODSource(gomock.Any(), uint(5), model.CAM, playlist, revision, true).Return(audio, nil)
+		streamsDao.EXPECT().RemoveTranscodingProgress(model.CAM, uint(5)).Return(nil)
 
 		m := New(withoutCut(ctrl, dao.DaoWrapper{StreamsDao: streamsDao, CoursesDao: coursesDao}))
-		if _, err := m.handleVODReady(context.Background(), notification(protobuf.StreamVersion_STREAM_VERSION_CAMERA)); err != nil {
+		response, err := m.handleVODReady(t.Context(), notification(protobuf.StreamVersion_STREAM_VERSION_CAMERA))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if !saved.Recording || !saved.Private || saved.PlaylistUrlCAM == "" {
-			t.Errorf("saved = %+v", saved)
+		job := response.GetGenerateAudio()
+		if job.GetStreamId() != 5 || job.GetVersion() != protobuf.StreamVersion_STREAM_VERSION_CAMERA || job.GetGeneration() != revision {
+			t.Fatalf("unexpected audio follow-up: %v", job)
 		}
 	})
 
-	t.Run("a stream made private beforehand stays private", func(t *testing.T) {
+	t.Run("older runners omit the source revision", func(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		streamsDao := mock_dao.NewMockStreamsDao(ctrl)
 		streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, CourseID: 3, Private: true}, nil)
 		coursesDao := mock_dao.NewMockCoursesDao(ctrl)
 		coursesDao.EXPECT().GetCourseById(gomock.Any(), uint(3)).Return(model.Course{VodPrivate: false}, nil)
-		var saved model.Stream
-		streamsDao.EXPECT().SaveStream(gomock.Any()).DoAndReturn(func(s *model.Stream) error { saved = *s; return nil })
-		streamsDao.EXPECT().RemoveTranscodingProgress(gomock.Any(), uint(5)).Return(nil)
+		audio := model.AudioJob{StreamID: 5, Version: model.COMB, Generation: "legacy-job"}
+		streamsDao.EXPECT().SaveVODSource(gomock.Any(), uint(5), model.COMB, playlist, "", false).Return(&audio, nil)
+		streamsDao.EXPECT().RemoveTranscodingProgress(model.COMB, uint(5)).Return(nil)
+		runnerDao := mock_dao.NewMockRunnerDao(ctrl)
+		runnerDao.EXPECT().ReserveRunner(gomock.Any()).Return(model.Runner{}, nil)
+		streamsDao.EXPECT().FinishAudioVOD(gomock.Any(), audio, model.AudioFailed, "").Return(nil)
 
-		m := New(withoutCut(ctrl, dao.DaoWrapper{StreamsDao: streamsDao, CoursesDao: coursesDao}))
-		if _, err := m.handleVODReady(context.Background(), notification(protobuf.StreamVersion_STREAM_VERSION_COMBINED)); err != nil {
-			t.Fatal(err)
-		}
-		if !saved.Private {
-			t.Error("the stream became public")
+		m := New(withoutCut(ctrl, dao.DaoWrapper{StreamsDao: streamsDao, CoursesDao: coursesDao, RunnerDao: runnerDao}))
+		n := notification(protobuf.StreamVersion_STREAM_VERSION_COMBINED)
+		n.SourceRevision = nil
+		if response, err := m.handleVODReady(t.Context(), n); err != nil || response == nil || response.GetGenerateAudio() != nil {
+			t.Fatalf("legacy video acknowledgement = %v, %v", response, err)
 		}
 	})
 
@@ -169,17 +176,13 @@ func TestHandleVODReady(t *testing.T) {
 		ctrl := gomock.NewController(t)
 		streamsDao := mock_dao.NewMockStreamsDao(ctrl)
 		streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, Recording: true}, nil)
-		var saved model.Stream
-		streamsDao.EXPECT().SaveStream(gomock.Any()).DoAndReturn(func(s *model.Stream) error { saved = *s; return nil })
-		streamsDao.EXPECT().RemoveTranscodingProgress(gomock.Any(), uint(5)).Return(nil)
+		streamsDao.EXPECT().SaveVODSource(gomock.Any(), uint(5), model.COMB, playlist, revision, false).Return(nil, nil)
+		streamsDao.EXPECT().RemoveTranscodingProgress(model.COMB, uint(5)).Return(nil)
 
 		// no CoursesDao: asking the course would be a mistake here
 		m := New(withoutCut(ctrl, dao.DaoWrapper{StreamsDao: streamsDao}))
 		if _, err := m.handleVODReady(context.Background(), notification(protobuf.StreamVersion_STREAM_VERSION_COMBINED)); err != nil {
 			t.Fatal(err)
-		}
-		if saved.Private || saved.PlaylistUrl == "" {
-			t.Errorf("saved = %+v", saved)
 		}
 	})
 
@@ -193,6 +196,30 @@ func TestHandleVODReady(t *testing.T) {
 			t.Errorf("handleVODReady = %v, want nil so the runner stops retrying", err)
 		}
 	})
+
+	for name, cause := range map[string]error{
+		"deletion between lookup and save is acknowledged":             gorm.ErrRecordNotFound,
+		"a retired revision is acknowledged before video finalization": dao.ErrRetiredVODRevision,
+	} {
+		t.Run(name, func(t *testing.T) {
+			streamsDao := mock_dao.NewMockStreamsDao(gomock.NewController(t))
+			streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, Recording: true}, nil)
+			streamsDao.EXPECT().SaveVODSource(gomock.Any(), uint(5), model.CAM, playlist, revision, false).Return(nil, cause)
+			m := New(dao.DaoWrapper{StreamsDao: streamsDao})
+			if resp, err := m.handleVODReady(t.Context(), notification(protobuf.StreamVersion_STREAM_VERSION_CAMERA)); err != nil || resp == nil {
+				t.Fatalf("handleVODReady returned (%v, %v), want acknowledgement", resp, err)
+			}
+		})
+	}
+
+	t.Run("unknown version cannot replace the combined VOD", func(t *testing.T) {
+		streamsDao := mock_dao.NewMockStreamsDao(gomock.NewController(t))
+		streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, Recording: true}, nil)
+		m := New(dao.DaoWrapper{StreamsDao: streamsDao})
+		if _, err := m.handleVODReady(t.Context(), notification(protobuf.StreamVersion(55))); status.Code(err) != codes.InvalidArgument {
+			t.Errorf("handleVODReady = %v, want InvalidArgument", err)
+		}
+	})
 }
 
 // TestHandleVODReadyEndsTheConversion checks that the card stops showing the version
@@ -201,14 +228,15 @@ func TestHandleVODReadyEndsTheConversion(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	streamsDao := mock_dao.NewMockStreamsDao(ctrl)
 	streamsDao.EXPECT().GetStreamByID(gomock.Any(), "5").Return(model.Stream{Model: gorm.Model{ID: 5}, Recording: true}, nil)
-	streamsDao.EXPECT().SaveStream(gomock.Any()).Return(nil)
+	const playlist = "http://edge/vod/5/x/playlist.m3u8"
+	streamsDao.EXPECT().SaveVODSource(gomock.Any(), uint(5), model.PRES, playlist, "", false).Return(nil, nil)
 	streamsDao.EXPECT().RemoveTranscodingProgress(model.PRES, uint(5)).Return(nil)
 
 	m := New(withoutCut(ctrl, dao.DaoWrapper{StreamsDao: streamsDao}))
 	_, err := m.handleVODReady(context.Background(), &protobuf.VODReadyNotification{
 		Stream:        &protobuf.StreamInfo{Id: ptr.Take(uint64(5))},
 		StreamVersion: ptr.Take(protobuf.StreamVersion_STREAM_VERSION_PRESENTATION),
-		Url:           ptr.Take("http://edge/vod/5/x/playlist.m3u8"),
+		Url:           ptr.Take(playlist),
 	})
 	if err != nil {
 		t.Fatal(err)
