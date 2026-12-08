@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"errors"
 	"fmt"
+	"uuid"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -16,6 +18,9 @@ import (
 var vodPlaylistColumn = map[model.StreamVersion]string{
 	model.COMB: "playlist_url", model.CAM: "playlist_url_cam", model.PRES: "playlist_url_pres",
 }
+
+// ErrRetiredVODRevision tells the manager to acknowledge a superseded upload without finalizing it.
+var ErrRetiredVODRevision = errors.New("VOD revision has been replaced")
 
 // AudioSource is the stored video that the manager signs for this job.
 type AudioSource struct {
@@ -49,19 +54,23 @@ func (d streamsDao) GetAudioVODPlaylists(ctx context.Context, stream *model.Stre
 	return playlists, nil
 }
 
-// Lock the stream while checking its playlist URL and updating the audio job.
-func (d streamsDao) withAudioSource(ctx context.Context, job model.AudioJob, work func(*gorm.DB, AudioSource) error) error {
+// Lock the parent stream first, as SaveVODSource does. A replacement or a
+// deletion cannot slip between reading the video's URL and updating its audio.
+func (d streamsDao) withAudioSource(ctx context.Context, job model.AudioJob, requireOffline bool, work func(*gorm.DB, AudioSource) error) error {
 	col, ok := vodPlaylistColumn[job.Version]
 	if !ok || job.StreamID == 0 || job.Generation == "" {
 		return errors.New("invalid VOD audio job")
 	}
 	return d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var source AudioSource
-		err := tx.Model(&model.Stream{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		query := tx.Model(&model.Stream{}).Clauses(clause.Locking{Strength: "UPDATE"}).
 			Select("course_id, "+col+" AS playlist_url").
-			Where("id = ? AND recording = ? AND live_now = ? AND "+col+" <> ''", job.StreamID, true, false).
-			Take(&source).Error
-		if err != nil {
+			Where("id = ? AND recording = ? AND "+col+" <> ''", job.StreamID, true)
+		// One view can finish recording while another view of the same stream is still live.
+		if requireOffline {
+			query = query.Where("live_now = ?", false)
+		}
+		if err := query.Take(&source).Error; err != nil {
 			return err
 		}
 		return work(tx, source)
@@ -89,7 +98,7 @@ func pendingAudio(tx *gorm.DB, job model.AudioJob, source AudioSource) *gorm.DB 
 }
 
 func (d streamsDao) BeginAudioVOD(ctx context.Context, job model.AudioJob) error {
-	return d.withAudioSource(ctx, job, func(tx *gorm.DB, source AudioSource) error {
+	return d.withAudioSource(ctx, job, true, func(tx *gorm.DB, source AudioSource) error {
 		key := audioSourceKey(source.PlaylistURL)
 		row, err := lockRendition(tx, job.StreamID, job.Version, key)
 		if err != nil {
@@ -107,7 +116,7 @@ func (d streamsDao) BeginAudioVOD(ctx context.Context, job model.AudioJob) error
 
 // ResolveAudioVOD returns ErrRecordNotFound for a job that no longer needs processing.
 func (d streamsDao) ResolveAudioVOD(ctx context.Context, job model.AudioJob) (source AudioSource, err error) {
-	err = d.withAudioSource(ctx, job, func(tx *gorm.DB, current AudioSource) error {
+	err = d.withAudioSource(ctx, job, false, func(tx *gorm.DB, current AudioSource) error {
 		var row model.AudioRendition
 		if err := pendingAudio(tx, job, current).Select("stream_id").Take(&row).Error; err != nil {
 			return err
@@ -128,11 +137,97 @@ func (d streamsDao) FinishAudioVOD(ctx context.Context, job model.AudioJob, stat
 	default:
 		return fmt.Errorf("invalid VOD audio result %q", state)
 	}
-	err := d.withAudioSource(ctx, job, func(tx *gorm.DB, source AudioSource) error {
+	err := d.withAudioSource(ctx, job, false, func(tx *gorm.DB, source AudioSource) error {
 		return pendingAudio(tx, job, source).Updates(updates).Error
 	})
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil // acknowledge a completion for a deleted or retired recording
 	}
 	return err
+}
+
+// SaveVODSource publishes one version of the video and retires its audio jobs
+// together. Its returned job can be dispatched immediately after commit.
+// A redelivery can dispatch the same pending generation after a lost reply.
+// Older runners omit revision, so their reports always invalidate.
+func (d streamsDao) SaveVODSource(ctx context.Context, id uint, version model.StreamVersion, playlistURL, revision string, privateByDefault bool) (*model.AudioJob, error) {
+	col, ok := vodPlaylistColumn[version]
+	if !ok || id == 0 || playlistURL == "" {
+		return nil, errors.New("invalid VOD source")
+	}
+	defer Cache.Clear()
+	// A copy can finish audio after the revision check. MariaDB must lock its
+	// latest row when retiring it, even if the check saw an earlier snapshot.
+	var job *model.AudioJob
+	err := d.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var stream model.Stream
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "recording").First(&stream, id).Error; err != nil {
+			return err
+		}
+		key := audioSourceKey(playlistURL)
+		// A copied lecture can replace this rendition without locking this stream.
+		current, err := lockRendition(tx, id, version, key)
+		if err != nil {
+			return err
+		}
+		if revision != "" {
+			var retired int64
+			if err := tx.Model(&model.RetiredVODRevision{}).
+				Where("stream_id = ? AND version = ? AND revision = ?", id, version, revision).
+				Count(&retired).Error; err != nil {
+				return err
+			}
+			if retired != 0 {
+				return ErrRetiredVODRevision
+			}
+		}
+		changes := map[string]any{col: playlistURL, "recording": true}
+		if !stream.Recording && privateByDefault {
+			changes["private"] = true
+		}
+		if err := tx.Model(&stream).Updates(changes).Error; err != nil {
+			return err
+		}
+		if !bytes.Equal(current.SourceKey, key) {
+			if err := renditionFor(tx, id, version).Update("source_key", key).Error; err != nil {
+				return err
+			}
+		} else if revision != "" && current.SourceRevision == revision {
+			if current.State == model.AudioPending && current.Generation == revision {
+				job = &current.AudioJob
+			}
+			return nil
+		}
+		// Copies still pointing to the overwritten file also lost their audio.
+		// Copies pointing to the old URL of a moved source still have their video.
+		if err := retireVODRevisions(tx, key, revision); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.AudioRendition{}).Where("source_key = ?", key).
+			Updates(map[string]any{"generation": "", "state": "", "playlist_url": "", "source_revision": revision}).Error; err != nil {
+			return err
+		}
+		generation := revision
+		if generation == "" {
+			generation = uuid.NewV4().String()
+		}
+		job = &model.AudioJob{StreamID: id, Version: version, Generation: generation}
+		return renditionFor(tx, id, version).Updates(map[string]any{"generation": generation, "state": model.AudioPending}).Error
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+func retireVODRevisions(tx *gorm.DB, key []byte, replacement string) error {
+	var retired []model.RetiredVODRevision
+	err := tx.Model(&model.AudioRendition{}).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("stream_id, version, source_revision AS revision").
+		Where("source_key = ? AND source_revision <> '' AND source_revision <> ?", key, replacement).
+		Find(&retired).Error
+	if err != nil || len(retired) == 0 {
+		return err
+	}
+	return tx.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(&retired, 100).Error
 }
