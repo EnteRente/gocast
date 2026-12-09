@@ -57,6 +57,21 @@ func (mr *MockStreamsDaoMockRecorder) AddVodView(id any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AddVodView", reflect.TypeOf((*MockStreamsDao)(nil).AddVodView), id)
 }
 
+// AudioBackfillPage mocks base method.
+func (m *MockStreamsDao) AudioBackfillPage(ctx context.Context, courseID, streamID, afterID uint) ([]dao.AudioBackfillView, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "AudioBackfillPage", ctx, courseID, streamID, afterID)
+	ret0, _ := ret[0].([]dao.AudioBackfillView)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// AudioBackfillPage indicates an expected call of AudioBackfillPage.
+func (mr *MockStreamsDaoMockRecorder) AudioBackfillPage(ctx, courseID, streamID, afterID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "AudioBackfillPage", reflect.TypeOf((*MockStreamsDao)(nil).AudioBackfillPage), ctx, courseID, streamID, afterID)
+}
+
 // BeginAudioVOD mocks base method.
 func (m *MockStreamsDao) BeginAudioVOD(ctx context.Context, job model.AudioJob) error {
 	m.ctrl.T.Helper()
@@ -69,6 +84,21 @@ func (m *MockStreamsDao) BeginAudioVOD(ctx context.Context, job model.AudioJob) 
 func (mr *MockStreamsDaoMockRecorder) BeginAudioVOD(ctx, job any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "BeginAudioVOD", reflect.TypeOf((*MockStreamsDao)(nil).BeginAudioVOD), ctx, job)
+}
+
+// ClaimAudioBackfill mocks base method.
+func (m *MockStreamsDao) ClaimAudioBackfill(ctx context.Context, view dao.AudioBackfillView, retryPending string) (*model.AudioJob, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ClaimAudioBackfill", ctx, view, retryPending)
+	ret0, _ := ret[0].(*model.AudioJob)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ClaimAudioBackfill indicates an expected call of ClaimAudioBackfill.
+func (mr *MockStreamsDaoMockRecorder) ClaimAudioBackfill(ctx, view, retryPending any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ClaimAudioBackfill", reflect.TypeOf((*MockStreamsDao)(nil).ClaimAudioBackfill), ctx, view, retryPending)
 }
 
 // ClearRunnerJobForStream mocks base method.
