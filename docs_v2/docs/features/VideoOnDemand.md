@@ -14,3 +14,5 @@ the live class can watch the recording later.
 
 Uploaded videos are converted by a runner: videos browsers can play are repackaged as they are, others are
 transcoded first. See [Uploading a video](../development/Upload.md) for the details.
+
+Administrators can [backfill audio-only playback for existing recordings](../selfhosting/audio-backfill.md).

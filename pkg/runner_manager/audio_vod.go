@@ -46,9 +46,9 @@ func (m *Manager) RequestAudioVOD(ctx context.Context, streamID uint, version mo
 	return m.sendAudioVOD(ctx, runner, client, job)
 }
 
-// The publication transaction already created this generation. Starting another
-// here could revive audio for a video replaced between commit and dispatch.
-func (m *Manager) dispatchPublishedAudio(ctx context.Context, job model.AudioJob) error {
+// The caller has already committed the generation. Starting another here
+// could revive audio for a video replaced between commit and dispatch.
+func (m *Manager) dispatchAudioVOD(ctx context.Context, job model.AudioJob) error {
 	ctx, cancel := context.WithTimeout(ctx, runnerDispatchTimeout)
 	defer cancel()
 	runner, client, conn, err := m.getClient(ctx)
@@ -119,8 +119,8 @@ func (m *Manager) ResolveAudioVODSource(ctx context.Context, req *protobuf.Audio
 }
 
 func audioSourceURL(source dao.AudioSource, streamID uint, runnerEdge string) (string, error) {
-	u, err := url.Parse(source.PlaylistURL)
-	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	u, ok := source.HTTPURL()
+	if !ok {
 		return "", status.Error(codes.FailedPrecondition, "the stored recording needs an HTTP(S) URL")
 	}
 	sameOrigin := func(raw string) bool {

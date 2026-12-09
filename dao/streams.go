@@ -68,6 +68,8 @@ type StreamsDao interface {
 	ResolveAudioVOD(ctx context.Context, job model.AudioJob) (AudioSource, error)
 	FinishAudioVOD(ctx context.Context, job model.AudioJob, state model.AudioState, playlistURL string) error
 	GetAudioVODPlaylists(ctx context.Context, stream *model.Stream) (map[model.StreamVersion]string, error)
+	AudioBackfillPage(ctx context.Context, courseID, streamID, afterID uint) ([]AudioBackfillView, error)
+	ClaimAudioBackfill(ctx context.Context, view AudioBackfillView, retryPending string) (*model.AudioJob, error)
 	ToggleVisibility(streamId uint, private bool) error
 	// SetDuration stores the length of the stream's VOD in seconds. It writes that one
 	// column, so it cannot undo what another update of the stream has just saved.

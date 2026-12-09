@@ -774,7 +774,7 @@ func (m *Manager) handleVODReady(ctx context.Context, notification *protobuf.VOD
 			// The reporting runner picks up its follow-up before releasing its
 			// delivery hold. A lost reply redelivers the same pending generation.
 			response.GenerateAudio = audioVODRequest(*audio)
-		} else if err := m.dispatchPublishedAudio(ctx, *audio); err != nil {
+		} else if err := m.dispatchAudioVOD(ctx, *audio); err != nil {
 			m.logger.Warn("could not dispatch audio for legacy VODReady", "stream", streamID, "version", version, "err", err)
 		}
 	}

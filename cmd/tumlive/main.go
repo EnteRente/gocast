@@ -11,6 +11,7 @@ import (
 	"net/http/pprof"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -46,6 +47,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "backfill-audio" {
+		if err := backfillAudio(os.Args[2:]); err != nil && !errors.Is(err, flag.ErrHelp) {
+			slog.Error("audio backfill stopped", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
 	testEnv := flag.Bool("test-env", false, "run against a copy of the production database: no cronjobs, no mailer, no Meilisearch settings sync, and no stream starts except for --stream-courses")
 	streamCourses := flag.String("stream-courses", "", "comma-separated course IDs that may start streams in --test-env")
 	flag.Parse()
@@ -62,6 +70,60 @@ func main() {
 		slog.With("err", err).ErrorContext(ctx, "shutting down")
 		os.Exit(1)
 	}
+}
+
+func backfillAudio(args []string) error {
+	flags := flag.NewFlagSet("backfill-audio", flag.ContinueOnError)
+	var opts runner_manager.AudioBackfillOptions
+	for name, id := range map[string]*uint{"course": &opts.CourseID, "stream": &opts.StreamID} {
+		flags.Func(name, "limit the scan to this "+name+" ID", func(s string) error {
+			n, err := strconv.ParseUint(s, 10, strconv.IntSize)
+			if err != nil || n == 0 {
+				return fmt.Errorf("expected a positive %s ID", name)
+			}
+			*id = uint(n)
+			return nil
+		})
+	}
+	flags.BoolVar(&opts.Apply, "apply", false, "generate audio (default: preview the archive)")
+	flags.DurationVar(&opts.Wait, "wait", 2*time.Hour, "maximum wait for each in-flight recording view")
+	flags.StringVar(&opts.RetryPending, "retry-pending", "", "retry this abandoned generation for the selected stream")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 || opts.Wait <= 0 {
+		return errors.New("expected flags only and a positive -wait duration")
+	}
+	if opts.RetryPending != "" && (!opts.Apply || opts.StreamID == 0) {
+		return errors.New("-retry-pending requires -stream and -apply")
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	var cfg tools.Config
+	if _, err := tools.ReadConfig(&cfg); err != nil {
+		return err
+	}
+	db, err := openDatabase(&cfg)
+	if err != nil {
+		return err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sqlDB.Close() }()
+	dao.DB = db
+	m := runner_manager.New(dao.NewDaoWrapper(), runner_manager.WithTLS(cfg.RunnerTLS))
+	return m.BackfillAudio(ctx, opts)
+}
+
+func openDatabase(cfg *tools.Config) (*gorm.DB, error) {
+	db := cfg.Db
+	return gorm.Open(mysql.Open(fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true&loc=Local&timeout=5s",
+		db.User, db.Password, db.Host, db.Port, db.Database)), &gorm.Config{
+		PrepareStmt: true,
+		Logger:      slogGorm.New(slogGorm.WithSlowThreshold(500 * time.Millisecond)),
+	})
 }
 
 func run(ctx context.Context) error {
@@ -90,21 +152,7 @@ func run(ctx context.Context) error {
 	web.VersionTag = VersionTag
 	tools.VersionTag = VersionTag
 
-	gormJSONLogger := slogGorm.New(
-		slogGorm.WithSlowThreshold(500 * time.Millisecond),
-	)
-
-	db, err := gorm.Open(mysql.Open(fmt.Sprintf(
-		"%s:%s@tcp(%s:%d)/%s?parseTime=true&loc=Local&timeout=5s",
-		tools.Cfg.Db.User,
-		tools.Cfg.Db.Password,
-		tools.Cfg.Db.Host,
-		tools.Cfg.Db.Port,
-		tools.Cfg.Db.Database),
-	), &gorm.Config{
-		PrepareStmt: true,
-		Logger:      gormJSONLogger,
-	})
+	db, err := openDatabase(&tools.Cfg)
 	if err != nil {
 		logger.Error("Error opening database", "err", err)
 	}
