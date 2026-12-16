@@ -233,3 +233,63 @@ func TestLiveAudioKeepsPrimary(t *testing.T) {
 		})
 	}
 }
+
+func TestLiveAudioReconnect(t *testing.T) {
+	ctx := liveAudioTestContext(t)
+	setLiveAudio(t, true)
+	setStreamDirectory(t)
+	input := makeUpload(t, "input.mp4", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-bf", "2", "-g", "10", "-c:a", "aac")
+	data := map[string]any{
+		"streamID":      uint64(1),
+		"streamVersion": "STREAM_VERSION_COMBINED",
+		"streamEnd":     time.Now().Add(time.Hour),
+		"selfStream":    true,
+		"input":         input,
+	}
+	notify := make(chan *protobuf.Notification, 2)
+	segments := make(map[string]int)
+	for attempt := 1; attempt <= 2; attempt++ {
+		err := Stream(ctx, testLogger(), notify, data, testBroker())
+		if err == nil || IsAbortingError(err) {
+			t.Fatalf("want a retryable disconnect, got %v", err)
+		}
+		if len(notify) != 1 {
+			t.Fatalf("got %d notifications, want one stream start", len(notify))
+		}
+		if url := (<-notify).GetStreamStart().GetUrl(); !strings.HasSuffix(url, "/1/STREAM_VERSION_COMBINED/playlist.m3u8") {
+			t.Fatalf("changed live URL: %q", url)
+		}
+		dir := data["recordingDir"].(string)
+		video := filepath.Join(dir, "playlist.m3u8")
+		audio := filepath.Join(dir, "audio", "playlist.m3u8")
+		for _, file := range []string{video, audio} {
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			playlist := string(b)
+			count := strings.Count(playlist, "#EXTINF:")
+			if !strings.Contains(playlist, "#EXT-X-PLAYLIST-TYPE:EVENT") || !strings.Contains(playlist, "#EXT-X-ENDLIST") ||
+				count <= segments[file] {
+				t.Fatalf("unexpected playlist after connection %d: %s", attempt, playlist)
+			}
+			segments[file] = count
+		}
+		// Audio frames and video keyframes cut segments at different times.
+		// Compare the encoded audio and its presentation timestamps across the whole event.
+		if liveAudioPackets(ctx, t, video) != liveAudioPackets(ctx, t, audio) {
+			t.Fatalf("audio packets or timestamps differ after connection %d", attempt)
+		}
+	}
+}
+
+func liveAudioPackets(ctx context.Context, t *testing.T, file string) string {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "error", "-select_streams", "a:0",
+		"-show_packets", "-show_data_hash", "sha256", "-show_entries", "packet=pts,data_hash:packet_side_data=",
+		"-of", "compact=p=0:nk=1", file).Output()
+	if err != nil || len(out) == 0 {
+		t.Fatalf("missing audio packets in %s: %v", file, err)
+	}
+	return string(out)
+}
