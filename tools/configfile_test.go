@@ -18,6 +18,24 @@ func isolatedConfigDir(t *testing.T) string {
 	return dir
 }
 
+func TestReadConfigForOperatorCommand(t *testing.T) {
+	dir := isolatedConfigDir(t)
+	t.Setenv("DBHOST", "compose-db")
+	const content = "db:\n  host: localhost\n"
+	path := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var cfg Config
+	if _, err := ReadConfig(&cfg); err != nil || cfg.Db.Host != "compose-db" {
+		t.Fatalf("read config: host %q, err %v", cfg.Db.Host, err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != content {
+		t.Fatalf("operator command changed the config: %v", err)
+	}
+}
+
 // The deployed config files spell keys in any casing ("camauth", "jwtkey", "voiceservice")
 // and by Go field name ("rootURLs"), which is what viper's mapstructure matching allowed.
 func TestLoadConfigFileKeyMatching(t *testing.T) {

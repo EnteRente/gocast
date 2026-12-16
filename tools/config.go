@@ -32,8 +32,22 @@ func LoadConfig() {
 
 const rsaKeySize = 2048
 
+// ReadConfig reads the server configuration and environment overrides. Operator
+// commands use it without running server startup or generating a signing key.
+func ReadConfig(cfg *Config) (string, error) {
+	path, err := loadConfigFile("config", cfg)
+	// Compose addresses these services by name, while a host-side server uses localhost.
+	if host := os.Getenv("DBHOST"); host != "" {
+		cfg.Db.Host = host
+	}
+	if host := os.Getenv("MEILIHOST"); host != "" && cfg.Meili != nil {
+		cfg.Meili.Host = host
+	}
+	return path, err
+}
+
 func initConfig() {
-	cfgPath, err := loadConfigFile("config", &Cfg)
+	cfgPath, err := ReadConfig(&Cfg)
 	switch {
 	case errors.Is(err, errConfigNotFound):
 		logger.Warn("tools.config.LoadConfig: can't find config file", "err", err)
@@ -76,14 +90,6 @@ func initConfig() {
 	}
 	if Cfg.WikiURL == "" {
 		logger.Warn("No Wiki URL found, link cannot be provided on webpage")
-	}
-	// allow overwriting database host with env var, mainly for testing with docker-compose
-	if os.Getenv("DBHOST") != "" {
-		Cfg.Db.Host = os.Getenv("DBHOST")
-	}
-	// Same for meilisearch, which inside docker-compose is a service name, not localhost.
-	if host := os.Getenv("MEILIHOST"); host != "" && Cfg.Meili != nil {
-		Cfg.Meili.Host = host
 	}
 	if len(Cfg.AllowedReactions) > 0 {
 		logger.Debug("Allowed reactions", "reactions", Cfg.AllowedReactions)

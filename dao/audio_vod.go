@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"uuid"
 
 	"gorm.io/gorm"
@@ -26,6 +27,11 @@ var ErrRetiredVODRevision = errors.New("VOD revision has been replaced")
 type AudioSource struct {
 	CourseID    uint
 	PlaylistURL string
+}
+
+func (s AudioSource) HTTPURL() (*url.URL, bool) {
+	u, err := url.Parse(s.PlaylistURL)
+	return u, err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
 }
 
 func audioSourceKey(playlist string) []byte {
@@ -104,14 +110,19 @@ func (d streamsDao) BeginAudioVOD(ctx context.Context, job model.AudioJob) error
 		if err != nil {
 			return err
 		}
-		if !bytes.Equal(row.SourceKey, key) {
-			row = model.AudioRendition{SourceKey: key}
-		} else if row.Generation == job.Generation {
+		if bytes.Equal(row.SourceKey, key) && row.Generation == job.Generation {
 			return nil // redelivering the request must not reopen a finished job
 		}
-		row.AudioJob, row.State = job, model.AudioPending
-		return tx.Save(&row).Error
+		return queueAudio(tx, row, key, job)
 	})
+}
+
+func queueAudio(tx *gorm.DB, row model.AudioRendition, key []byte, job model.AudioJob) error {
+	if !bytes.Equal(row.SourceKey, key) {
+		row = model.AudioRendition{SourceKey: key}
+	}
+	row.AudioJob, row.State = job, model.AudioPending
+	return tx.Save(&row).Error
 }
 
 // ResolveAudioVOD returns ErrRecordNotFound for a job that no longer needs processing.
