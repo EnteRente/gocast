@@ -26,8 +26,7 @@ import ShareDialog from "./ShareDialog.vue";
  * component additionally drops what does not apply (no attachments, no downloads, ...).
  *
  * `controller` is only read for the current time (the share dialog). `layout` is the
- * layout on screen, to mark it in the menu and to pick which playlist "Copy HLS URL"
- * copies (none in SPLIT, where there are two).
+ * video layout to return to. "Copy HLS URL" copies the active playlist when there is one.
  */
 const props = defineProps<{
   streamId: number;
@@ -38,13 +37,15 @@ const props = defineProps<{
   viewer: NonNullable<StreamWatch["viewer"]>;
   layout: WatchLayout;
   live: boolean;
+  audioPlaylistUrl?: string;
+  audioOnly?: boolean;
   controller?: Pick<PlayerController, "getCurrentTime" | "getDuration">;
   /** The address to share; defaults to the current page. */
   pageUrl?: string;
   /** Prefills the report form's name. */
   userName?: string;
 }>();
-const emit = defineEmits<{ "select-layout": [option: LayoutOption] }>();
+const emit = defineEmits<{ "select-layout": [option: LayoutOption]; "toggle-audio": [] }>();
 
 const shareOpen = ref(false);
 const shortcutsOpen = ref(false);
@@ -57,7 +58,9 @@ const currentHref = () => window.location.href;
 const layouts = computed(() => layoutOptions(props.views, props.splitAvailable));
 const attachmentLinks = computed(() => props.attachments.map((a) => attachmentLink(props.streamId, a)));
 const currentLayout = computed(() => layouts.value.find((o) => o.layout === props.layout));
-const playlist = computed(() => viewForLayout(props.views, props.layout)?.playlistUrl);
+const playlist = computed(() =>
+  props.audioOnly ? props.audioPlaylistUrl : viewForLayout(props.views, props.layout)?.playlistUrl,
+);
 
 async function copyHls(): Promise<void> {
   if (!playlist.value) return;
@@ -81,7 +84,7 @@ const iconClass = "fa-solid text-lg transition-transform motion-safe:group-hover
 
 <template>
   <div
-    class="flex h-fit w-fit items-center gap-1 whitespace-nowrap rounded-lg bg-gray-100 px-3 py-1 dark:bg-secondary-light"
+    class="flex h-fit w-fit max-w-full flex-wrap items-center gap-1 whitespace-nowrap rounded-lg bg-gray-100 px-3 py-1 dark:bg-secondary-light"
     role="toolbar"
     aria-label="Stream actions"
     data-testid="watch-action-bar"
@@ -137,6 +140,23 @@ const iconClass = "fa-solid text-lg transition-transform motion-safe:group-hover
         {{ o.label }}
       </button>
     </ActionMenu>
+
+    <button
+      v-if="audioPlaylistUrl"
+      type="button"
+      class="text-4 hover:text-1 flex h-8 items-center gap-1.5 rounded px-2 text-sm hover:bg-black/5 dark:hover:bg-white/10"
+      :aria-pressed="audioOnly"
+      @click="emit('toggle-audio')"
+    >
+      <span
+        aria-hidden="true"
+        class="flex h-3.5 w-6 items-center rounded-full px-0.5"
+        :class="audioOnly ? 'justify-end bg-blue-600 dark:bg-indigo-500' : 'bg-gray-500'"
+      >
+        <span class="size-2.5 rounded-full bg-white"></span>
+      </span>
+      Audio only
+    </button>
 
     <button
       v-if="playlist"

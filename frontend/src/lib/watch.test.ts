@@ -6,6 +6,7 @@ import { ApiError } from "./api";
 import {
   WatchLayout as L,
   WatchViewKind as K,
+  audioViewForLayout,
   classifyWatchError,
   countdown,
   formatCountdown,
@@ -51,6 +52,21 @@ describe("layout", () => {
     // CAM is not offered by this stream, SPLIT neither.
     expect(resolveLayout(pres, L.CAMERA)).toBe(L.PRESENTATION);
     expect(resolveLayout(pres, L.SPLIT)).toBe(L.PRESENTATION);
+  });
+
+  it("offers only the selected recording's audio, preferring presentation in split view", () => {
+    const w = mk();
+    const [, presentation, camera] = w.views;
+    camera.audioPlaylistUrl = "/cam/audio.m3u8";
+    expect(audioViewForLayout(w, L.CAMERA)).toBe(camera);
+    expect(audioViewForLayout(w, L.SPLIT)).toBe(camera);
+    expect(audioViewForLayout(w, L.PRESENTATION)).toBeUndefined();
+    presentation.audioPlaylistUrl = "/pres/audio.m3u8";
+    expect(audioViewForLayout(w, L.SPLIT)).toBe(presentation);
+    expect(audioViewForLayout(w, L.COMBINED)).toBeUndefined();
+    w.stream!.liveNow = true;
+    expect(audioViewForLayout(w, L.SPLIT)).toBeUndefined();
+    expect(audioViewForLayout(w, L.CAMERA)).toBeUndefined();
   });
 });
 

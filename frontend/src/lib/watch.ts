@@ -104,6 +104,17 @@ export function viewOfKind(watch: StreamWatch, kind: WatchViewKind): WatchView |
   return watch.views.find((v) => v.kind === kind);
 }
 
+/** Split normally plays the presentation's sound. The camera is its fallback. */
+export function audioViewForLayout(watch: StreamWatch, layout: WatchLayout): WatchView | undefined {
+  if (watchPhase(watch) !== "vod") return undefined;
+  if (layout === WatchLayout.SPLIT) {
+    const presentation = viewOfKind(watch, WatchViewKind.PRESENTATION);
+    if (presentation?.audioPlaylistUrl) return presentation;
+  }
+  const view = viewForLayout(watch, layout === WatchLayout.SPLIT ? WatchLayout.CAMERA : layout);
+  return view?.audioPlaylistUrl ? view : undefined;
+}
+
 function layoutOfKind(kind: WatchViewKind): WatchLayout {
   switch (kind) {
     case WatchViewKind.PRESENTATION:

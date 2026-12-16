@@ -59,6 +59,22 @@ afterEach(() => {
 });
 
 describe("WatchActionBar", () => {
+  it("offers the audio toggle only with a rendition and copies the playlist in use", async () => {
+    const w = bar({ layout: WatchLayout.SPLIT });
+    expect(w.find("button[aria-pressed]").exists()).toBe(false);
+    await w.setProps({ audioPlaylistUrl: "/audio.m3u8", audioOnly: false });
+    const button = w.get("button[aria-pressed]");
+    expect(button.text()).toBe("Audio only");
+    expect(button.attributes("aria-pressed")).toBe("false");
+    await button.trigger("click");
+    expect(w.emitted("toggle-audio")).toHaveLength(1);
+    await w.setProps({ audioOnly: true });
+    expect(button.attributes("aria-pressed")).toBe("true");
+    await byLabel(w, "Copy HLS URL").trigger("click");
+    expect(writeText).toHaveBeenCalledWith("/audio.m3u8");
+    w.unmount();
+  });
+
   it("copies the current view's playlist without the quality placeholder", async () => {
     const w = bar({ layout: WatchLayout.CAMERA });
     await byLabel(w, "Copy HLS URL").trigger("click");

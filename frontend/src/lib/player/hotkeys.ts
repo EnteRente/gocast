@@ -229,8 +229,10 @@ export function attachHotkeys(player: PlayerLike, options: HotkeyOptions): () =>
     const active = document.activeElement;
     // Space on a focused control would also "click" it after we toggled playback; blur
     // it first. See https://github.com/videojs/video.js/issues/2669
-    if ((e.key === " " || e.key === "Spacebar") && active instanceof HTMLElement && active.closest(".vjs-control-bar")) {
-      active.blur();
+    if ((e.key === " " || e.key === "Spacebar") && active instanceof HTMLElement) {
+      // Space activates buttons in the watch page's toolbar.
+      if (active.closest("button") && !player.el().contains(active)) return;
+      if (active.closest(".vjs-control-bar")) active.blur();
     }
     for (const hotkey of Object.values(hotkeys)) {
       const matched = hotkey.match ? hotkey.match(e) : hotkey.keys.includes(e.key) ? e.key : undefined;

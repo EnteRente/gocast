@@ -6,6 +6,7 @@ import ReactionOverlay from "@/components/watch/ReactionOverlay.vue";
 import SkipSilenceButton from "@/components/watch/SkipSilenceButton.vue";
 import type { Hotkey } from "@/lib/player/hotkeys";
 import type { Clip } from "@/lib/player/clip";
+import type { PlaybackSnapshot } from "@/lib/player/controller";
 import type { SubtitleTrack } from "@/lib/player/tracks";
 import { spriteSource, type WatchSilence, type WatchView } from "@/lib/watch";
 import type { WatchController } from "@/lib/watch-context";
@@ -27,6 +28,8 @@ const props = withDefaults(
   defineProps<{
     streamId: number;
     view: WatchView;
+    audioSrc?: string;
+    resume?: PlaybackSnapshot;
     live: boolean;
     subtitles?: SubtitleTrack[];
     clip?: Clip;
@@ -45,6 +48,8 @@ const props = withDefaults(
   }>(),
   {
     subtitles: undefined,
+    audioSrc: undefined,
+    resume: undefined,
     clip: undefined,
     startTime: undefined,
     rate: undefined,
@@ -62,6 +67,8 @@ const emit = defineEmits<{
   controller: [controller: WatchController | null];
   /** Playback reached the end of the recording (or of its clip). */
   ended: [];
+  loadedmetadata: [];
+  unavailable: [];
 }>();
 
 const inner = ref<InstanceType<typeof VideoPlayer> | null>(null);
@@ -97,11 +104,17 @@ onBeforeUnmount(() => {
 
 <template>
   <div ref="root" class="group relative bg-black" data-testid="watch-player">
+    <div v-if="audioSrc" class="flex items-center justify-center gap-2 bg-gray-900 py-8 text-sm font-medium text-white">
+      <span class="vjs-icon-volume-high text-lg" aria-hidden="true"></span>
+      Audio only
+    </div>
     <VideoPlayer
       ref="inner"
-      :src="view.playlistUrl"
+      :src="audioSrc ?? view.playlistUrl"
+      :audio-only="!!audioSrc"
+      :resume="resume"
       :live="live"
-      :sprites="sprites"
+      :sprites="audioSrc ? undefined : sprites"
       :subtitles="subtitles"
       :clip="clip"
       :start-time="startTime"
@@ -114,6 +127,8 @@ onBeforeUnmount(() => {
       :extra-hotkeys="extraHotkeys"
       airplay
       stats-panel
+      @loadedmetadata="emit('loadedmetadata')"
+      @unavailable="emit('unavailable')"
     />
     <ReactionOverlay v-if="live" :stream-id="streamId" />
     <SkipSilenceButton v-if="silences.length > 0 && !live" :controller="controller" :silences="silences" :clip="clip" />
