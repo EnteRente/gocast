@@ -43,9 +43,32 @@ func (m *Manager) RequestAudioVOD(ctx context.Context, streamID uint, version mo
 	if err := m.dao.StreamsDao.BeginAudioVOD(ctx, job); err != nil {
 		return fmt.Errorf("begin VOD audio job: %w", err)
 	}
-	resp, err := client.GenerateAudioVOD(ctx, &protobuf.AudioVODJob{
-		StreamId: ptr.Take(uint64(streamID)), Version: v.Enum(), Generation: ptr.Take(job.Generation),
-	})
+	return m.sendAudioVOD(ctx, runner, client, job)
+}
+
+// The publication transaction already created this generation. Starting another
+// here could revive audio for a video replaced between commit and dispatch.
+func (m *Manager) dispatchPublishedAudio(ctx context.Context, job model.AudioJob) error {
+	ctx, cancel := context.WithTimeout(ctx, runnerDispatchTimeout)
+	defer cancel()
+	runner, client, conn, err := m.getClient(ctx)
+	if err != nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), runnerDispatchTimeout)
+		defer cancel()
+		return errors.Join(err, m.dao.StreamsDao.FinishAudioVOD(cleanup, job, model.AudioFailed, ""))
+	}
+	defer func() { _ = conn.Close() }()
+	return m.sendAudioVOD(ctx, runner, client, job)
+}
+
+func audioVODRequest(job model.AudioJob) *protobuf.AudioVODJob {
+	return &protobuf.AudioVODJob{
+		StreamId: ptr.Take(uint64(job.StreamID)), Version: protobufStreamVersion(job.Version).Enum(), Generation: ptr.Take(job.Generation),
+	}
+}
+
+func (m *Manager) sendAudioVOD(ctx context.Context, runner model.Runner, client protobuf.RunnerServiceClient, job model.AudioJob) error {
+	resp, err := client.GenerateAudioVOD(ctx, audioVODRequest(job))
 	if err != nil {
 		// A lost reply can leave a job running. Only a definite rejection may retire it.
 		switch status.Code(err) {
@@ -58,7 +81,7 @@ func (m *Manager) RequestAudioVOD(ctx context.Context, streamID uint, version mo
 		}
 		return fmt.Errorf("dispatch VOD audio job: %w", err)
 	}
-	m.logger.Info("requested VOD audio", "stream", streamID, "version", version, "generation", job.Generation,
+	m.logger.Info("requested VOD audio", "stream", job.StreamID, "version", job.Version, "generation", job.Generation,
 		"runner", runner.Hostname, "job", resp.GetJobId())
 	return nil
 }
