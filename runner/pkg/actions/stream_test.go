@@ -31,9 +31,17 @@ func fakeFFmpeg(t *testing.T, exit string, writeSegment ...bool) (argsFile strin
 	return argsFile
 }
 
+func setStreamDirectory(t *testing.T) {
+	t.Helper()
+	previous := config.Config.SegmentPath
+	t.Cleanup(func() { config.Config.SegmentPath = previous })
+	// A space in the path catches splitting the playlist or segment pattern into multiple arguments.
+	config.Config.SegmentPath = filepath.Join(t.TempDir(), "live segments")
+}
+
 func runStream(t *testing.T, d map[string]any) error {
 	t.Helper()
-	config.Config.SegmentPath = t.TempDir()
+	setStreamDirectory(t)
 	d["streamID"] = uint64(1)
 	d["streamVersion"] = "STREAM_VERSION_COMBINED"
 	d["input"] = "rtmp://ingest/slug-1"

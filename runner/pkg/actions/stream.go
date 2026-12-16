@@ -111,8 +111,8 @@ func Stream(ctx context.Context, log *slog.Logger, notify chan *protobuf.Notific
 		args = append(args, strings.Split(inputOpts, " ")...)
 	}
 	args = append(args, "-i", input)
-	args = append(args, strings.Split(outputOpts, " ")...)
-	args = append(args, strings.Split(`-f hls -hls_time 2 -hls_playlist_type event -hls_flags append_list -hls_segment_filename `+liveRecDir+"/%05d.ts "+liveRecDir+"/playlist.m3u8", " ")...)
+	args = append(args, strings.Fields(outputOpts)...)
+	args = append(args, liveHLSOutput(liveRecDir)...)
 
 	command := exec.CommandContext(ctx, "ffmpeg", args...)
 	// Interrupt rather than kill, which is what CommandContext does by default: ffmpeg
@@ -159,6 +159,13 @@ func Stream(ctx context.Context, log *slog.Logger, notify chan *protobuf.Notific
 		return fmt.Errorf("ffmpeg terminated before stream end")
 	}
 	return nil
+}
+
+func liveHLSOutput(dir string) []string {
+	return []string{
+		"-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event", "-hls_flags", "append_list",
+		"-hls_segment_filename", path.Join(dir, "%05d.ts"), path.Join(dir, "playlist.m3u8"),
+	}
 }
 
 // wroteSince reports whether anything in dir (HLS segments, the playlist) was modified at or
