@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -111,8 +112,9 @@ func Stream(ctx context.Context, log *slog.Logger, notify chan *protobuf.Notific
 		args = append(args, strings.Split(inputOpts, " ")...)
 	}
 	args = append(args, "-i", input)
-	args = append(args, strings.Fields(outputOpts)...)
-	args = append(args, liveHLSOutput(liveRecDir)...)
+	output := strings.Fields(outputOpts)
+	args = append(args, output...)
+	args = append(args, liveHLSOutput(log, liveRecDir, output)...)
 
 	command := exec.CommandContext(ctx, "ffmpeg", args...)
 	// Interrupt rather than kill, which is what CommandContext does by default: ffmpeg
@@ -161,21 +163,56 @@ func Stream(ctx context.Context, log *slog.Logger, notify chan *protobuf.Notific
 	return nil
 }
 
-func liveHLSOutput(dir string) []string {
-	return []string{
+func liveHLSOutput(log *slog.Logger, dir string, output []string) []string {
+	primary := []string{
 		"-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event", "-hls_flags", "append_list",
 		"-hls_segment_filename", path.Join(dir, "%05d.ts"), path.Join(dir, "playlist.m3u8"),
 	}
+	if !config.Config.LiveAudioEnabled {
+		return primary
+	}
+
+	// tee needs explicit codecs and stream maps. Leave custom mappings and
+	// requests that rely on the HLS muxer's default codecs alone.
+	if !slices.Contains(output, "-c:v") || !slices.Contains(output, "-c:a") ||
+		slices.Contains(output, "-map") || slices.Contains(output, "-an") {
+		return primary
+	}
+	// tee parses the output paths as part of its own option syntax.
+	if strings.ContainsAny(dir, `[]:|'\`) {
+		log.Warn("skipping live audio because the segment path contains a tee delimiter", "dir", dir)
+		return primary
+	}
+	audioDir := path.Join(dir, "audio")
+	if err := os.MkdirAll(audioDir, os.ModePerm); err != nil {
+		log.Warn("could not create live audio directory", "err", err)
+		return primary
+	}
+
+	// Share the encoded packets so a self-stream needs only one connection.
+	// Shift negative timestamps before splitting. Otherwise each muxer can
+	// choose a different time origin when the video has B-frames.
+	hls := func(dir, options string) string {
+		return "[f=hls:hls_time=2:hls_playlist_type=event:hls_flags=append_list+temp_file:" +
+			options + "hls_segment_filename=" + dir + "/%05d.ts]" + dir + "/playlist.m3u8"
+	}
+	return []string{
+		"-map", "0:v:0?", "-map", "0:a:0?", "-avoid_negative_ts", "make_non_negative",
+		"-f", "tee", hls(dir, "") + "|" + hls(audioDir, "select=a:onfail=ignore:"),
+	}
 }
 
-// wroteSince reports whether anything in dir (HLS segments, the playlist) was modified at or
-// after t, i.e. whether ffmpeg received a stream.
+// Only the primary HLS files count. Creating the audio directory does not
+// mean the publisher sent any data.
 func wroteSince(dir string, t time.Time) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return false
 	}
 	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
 		if info, err := e.Info(); err == nil && !info.ModTime().Before(t) {
 			return true
 		}

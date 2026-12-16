@@ -19,7 +19,8 @@ var Config struct {
 	Hostname     string `env:"REALHOST" envDefault:"localhost"`
 	EdgeServer   string `env:"EDGE_SERVER" envDefault:"http://localhost:8089"`
 	// MaxPostProcessing is how many thumbnail regenerations and silence scans run at once.
-	MaxPostProcessing int `env:"MAX_POSTPROCESSING" envDefault:"3"`
+	MaxPostProcessing int  `env:"MAX_POSTPROCESSING" envDefault:"3"`
+	LiveAudioEnabled  bool `env:"LIVE_AUDIO_ENABLED" envDefault:"false"`
 }
 
 func init() {

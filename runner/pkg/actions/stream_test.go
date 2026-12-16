@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +43,7 @@ func setStreamDirectory(t *testing.T) {
 func runStream(t *testing.T, d map[string]any) error {
 	t.Helper()
 	setStreamDirectory(t)
+	setLiveAudio(t, false)
 	d["streamID"] = uint64(1)
 	d["streamVersion"] = "STREAM_VERSION_COMBINED"
 	d["input"] = "rtmp://ingest/slug-1"
@@ -120,5 +122,37 @@ func TestSelfStreamFailedConnectionKeepsLastLive(t *testing.T) {
 	_ = runStream(t, d)
 	if got := d[selfStreamLastLive].(time.Time); !got.Equal(last) {
 		t.Errorf("lastLive moved to %v without any data", got)
+	}
+}
+
+func setLiveAudio(t *testing.T, enabled bool) {
+	t.Helper()
+	previous := config.Config.LiveAudioEnabled
+	t.Cleanup(func() { config.Config.LiveAudioEnabled = previous })
+	config.Config.LiveAudioEnabled = enabled
+}
+
+func TestLiveAudioFallback(t *testing.T) {
+	dir := t.TempDir()
+	output := strings.Fields("-c:v copy -c:a copy")
+	setLiveAudio(t, false)
+	primary := liveHLSOutput(testLogger(), dir, output)
+	if slices.Contains(primary, "tee") {
+		t.Fatal("live audio should be opt-in")
+	}
+	setLiveAudio(t, true)
+	for _, opts := range []string{"", "-c:v copy -c:a copy -map 0", "-c:v copy -c:a copy -an"} {
+		if got := liveHLSOutput(testLogger(), dir, strings.Fields(opts)); !slices.Equal(got, primary) {
+			t.Errorf("changed HLS output for %q: %v", opts, got)
+		}
+	}
+	if got := liveHLSOutput(testLogger(), dir+"|other", output); slices.Contains(got, "tee") {
+		t.Error("unsafe path passed to tee")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "audio"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := liveHLSOutput(testLogger(), dir, output); !slices.Equal(got, primary) {
+		t.Errorf("failed to fall back when audio directory is unavailable: %v", got)
 	}
 }
