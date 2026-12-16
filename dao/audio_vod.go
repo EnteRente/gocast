@@ -28,6 +28,27 @@ func audioSourceKey(playlist string) []byte {
 	return sum[:]
 }
 
+// GetAudioVODPlaylists matches published audio against the unsigned video URLs
+// the viewer is about to receive. A retry can leave the last successful playlist
+// available even while the latest job is pending or failed.
+func (d streamsDao) GetAudioVODPlaylists(ctx context.Context, stream *model.Stream) (map[model.StreamVersion]string, error) {
+	var rows []model.AudioRendition
+	if err := d.db.WithContext(ctx).Select("version", "source_key", "playlist_url").
+		Where("stream_id = ? AND playlist_url <> ''", stream.ID).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	sources := map[model.StreamVersion]string{
+		model.COMB: stream.PlaylistUrl, model.CAM: stream.PlaylistUrlCAM, model.PRES: stream.PlaylistUrlPRES,
+	}
+	playlists := make(map[model.StreamVersion]string, len(rows))
+	for _, row := range rows {
+		if source := sources[row.Version]; source != "" && bytes.Equal(row.SourceKey, audioSourceKey(source)) {
+			playlists[row.Version] = row.PlaylistURL
+		}
+	}
+	return playlists, nil
+}
+
 // Lock the stream while checking its playlist URL and updating the audio job.
 func (d streamsDao) withAudioSource(ctx context.Context, job model.AudioJob, work func(*gorm.DB, AudioSource) error) error {
 	col, ok := vodPlaylistColumn[job.Version]

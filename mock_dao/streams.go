@@ -278,6 +278,21 @@ func (mr *MockStreamsDaoMockRecorder) GetAllStreams() *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAllStreams", reflect.TypeOf((*MockStreamsDao)(nil).GetAllStreams))
 }
 
+// GetAudioVODPlaylists mocks base method.
+func (m *MockStreamsDao) GetAudioVODPlaylists(ctx context.Context, stream *model.Stream) (map[model.StreamVersion]string, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetAudioVODPlaylists", ctx, stream)
+	ret0, _ := ret[0].(map[model.StreamVersion]string)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetAudioVODPlaylists indicates an expected call of GetAudioVODPlaylists.
+func (mr *MockStreamsDaoMockRecorder) GetAudioVODPlaylists(ctx, stream any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetAudioVODPlaylists", reflect.TypeOf((*MockStreamsDao)(nil).GetAudioVODPlaylists), ctx, stream)
+}
+
 // GetCurrentLive mocks base method.
 func (m *MockStreamsDao) GetCurrentLive(ctx context.Context) ([]model.Stream, error) {
 	m.ctrl.T.Helper()

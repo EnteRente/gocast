@@ -3683,6 +3683,8 @@ message WatchView {
   // The seek-preview thumbnails of a recording, absent for a live stream and for a
   // recording whose sprite has not been generated.
   optional WatchSprite sprite = 3;
+  // Signed, playback-only HLS playlist when this recording source has published audio.
+  optional string audio_playlist_url = 4;
 }
 
 // A sheet of preview frames, one per interval, row by row.

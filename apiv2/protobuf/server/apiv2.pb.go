@@ -15220,9 +15220,11 @@ type WatchView struct {
 	PlaylistUrl string `protobuf:"bytes,2,opt,name=playlist_url,json=playlistUrl,proto3" json:"playlist_url,omitempty"`
 	// The seek-preview thumbnails of a recording, absent for a live stream and for a
 	// recording whose sprite has not been generated.
-	Sprite        *WatchSprite `protobuf:"bytes,3,opt,name=sprite,proto3,oneof" json:"sprite,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Sprite *WatchSprite `protobuf:"bytes,3,opt,name=sprite,proto3,oneof" json:"sprite,omitempty"`
+	// Signed, playback-only HLS playlist when this recording source has published audio.
+	AudioPlaylistUrl *string `protobuf:"bytes,4,opt,name=audio_playlist_url,json=audioPlaylistUrl,proto3,oneof" json:"audio_playlist_url,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *WatchView) Reset() {
@@ -15274,6 +15276,13 @@ func (x *WatchView) GetSprite() *WatchSprite {
 		return x.Sprite
 	}
 	return nil
+}
+
+func (x *WatchView) GetAudioPlaylistUrl() string {
+	if x != nil && x.AudioPlaylistUrl != nil {
+		return *x.AudioPlaylistUrl
+	}
+	return ""
 }
 
 // A sheet of preview frames, one per interval, row by row.
@@ -21784,12 +21793,14 @@ const file_server_apiv2_proto_rawDesc = "" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04slug\x18\x03 \x01(\tR\x04slug\x12\x12\n" +
 	"\x04year\x18\x04 \x01(\rR\x04year\x12\x12\n" +
-	"\x04term\x18\x05 \x01(\tR\x04term\"\x9a\x01\n" +
+	"\x04term\x18\x05 \x01(\tR\x04term\"\xe4\x01\n" +
 	"\tWatchView\x12+\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x17.protobuf.WatchViewKindR\x04kind\x12!\n" +
 	"\fplaylist_url\x18\x02 \x01(\tR\vplaylistUrl\x122\n" +
-	"\x06sprite\x18\x03 \x01(\v2\x15.protobuf.WatchSpriteH\x00R\x06sprite\x88\x01\x01B\t\n" +
-	"\a_sprite\"Q\n" +
+	"\x06sprite\x18\x03 \x01(\v2\x15.protobuf.WatchSpriteH\x00R\x06sprite\x88\x01\x01\x121\n" +
+	"\x12audio_playlist_url\x18\x04 \x01(\tH\x01R\x10audioPlaylistUrl\x88\x01\x01B\t\n" +
+	"\a_spriteB\x15\n" +
+	"\x13_audio_playlist_url\"Q\n" +
 	"\vWatchSprite\x12\x17\n" +
 	"\afile_id\x18\x01 \x01(\rR\x06fileId\x12)\n" +
 	"\x10interval_seconds\x18\x02 \x01(\rR\x0fintervalSeconds\"6\n" +

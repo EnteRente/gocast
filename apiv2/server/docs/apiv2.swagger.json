@@ -10583,6 +10583,10 @@
         "sprite": {
           "$ref": "#/definitions/protobufWatchSprite",
           "description": "The seek-preview thumbnails of a recording, absent for a live stream and for a\nrecording whose sprite has not been generated."
+        },
+        "audioPlaylistUrl": {
+          "type": "string",
+          "description": "Signed, playback-only HLS playlist when this recording source has published audio."
         }
       }
     },
