@@ -1,9 +1,11 @@
 package actions
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tum-dev/gocast/runner/config"
+	"github.com/tum-dev/gocast/runner/pkg/ffmpeg"
 	"github.com/tum-dev/gocast/runner/protobuf"
 )
 
@@ -154,5 +157,79 @@ func TestLiveAudioFallback(t *testing.T) {
 	}
 	if got := liveHLSOutput(testLogger(), dir, output); !slices.Equal(got, primary) {
 		t.Errorf("failed to fall back when audio directory is unavailable: %v", got)
+	}
+}
+
+func liveAudioTestContext(t *testing.T) context.Context {
+	t.Helper()
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s not available", tool)
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func TestLiveAudioKeepsPrimary(t *testing.T) {
+	setLiveAudio(t, true)
+	for _, tc := range []struct {
+		name       string
+		videoOnly  bool
+		blockAudio bool
+	}{
+		{name: "with audio"},
+		{name: "video only", videoOnly: true},
+		{name: "audio write fails", blockAudio: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := liveAudioTestContext(t)
+			codecs := []string{"-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "10", "-c:a", "aac"}
+			if tc.videoOnly {
+				codecs = append(codecs, "-an")
+			}
+			input := makeUpload(t, "input.mp4", codecs...)
+			dir := t.TempDir()
+			output := strings.Fields("-c:v copy -c:a copy")
+			args := []string{"-nostdin", "-y", "-v", "error", "-i", input}
+			args = append(args, output...)
+			args = append(args, liveHLSOutput(testLogger(), dir, output)...)
+			if wroteSince(dir, time.Time{}) {
+				t.Fatal("creating the audio directory refreshed the self-stream grace period")
+			}
+			audio := filepath.Join(dir, "audio")
+			if tc.blockAudio {
+				// Fail after setup to exercise FFmpeg's handling of an audio write error.
+				if err := os.Remove(audio); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(audio, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if out, err := exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput(); err != nil {
+				t.Fatalf("capture: %v (%s)", err, out)
+			}
+			primary, err := ffmpeg.Probe(ctx, filepath.Join(dir, "playlist.m3u8"))
+			if err != nil || primary.Codec("video") != "h264" || primary.Duration() < 2.9 {
+				t.Fatalf("incomplete primary recording: %v (%v)", primary, err)
+			}
+			if tc.videoOnly {
+				if _, err := os.Stat(filepath.Join(audio, "playlist.m3u8")); !os.IsNotExist(err) {
+					t.Errorf("video-only source produced an audio playlist: %v", err)
+				}
+				return
+			}
+			if primary.Codec("audio") != "aac" {
+				t.Fatal("primary recording lost its audio")
+			}
+			if !tc.blockAudio {
+				probe, err := ffmpeg.Probe(ctx, filepath.Join(audio, "playlist.m3u8"))
+				if err != nil || probe.Codec("audio") != "aac" || probe.Codec("video") != "" {
+					t.Fatalf("expected audio-only HLS: %v (%v)", probe, err)
+				}
+			}
+		})
 	}
 }
