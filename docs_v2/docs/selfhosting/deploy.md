@@ -96,6 +96,8 @@ services:
       - EDGE_SERVER=https://edge.live.rbg.tum.de # todo change this depending on your edge-service server url
       - STORAGE_PATH=/storage/mass
       - SEGMENT_PATH=/storage/live
+      # Optional. Write audio/playlist.m3u8 alongside each live view using its existing audio codec.
+      - LIVE_AUDIO_ENABLED=false
       - UPLOAD_PATH=/storage/uploads
     ports:
       - target: 52735
