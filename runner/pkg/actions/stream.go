@@ -202,8 +202,9 @@ func liveHLSOutput(log *slog.Logger, dir string, output []string) []string {
 	}
 }
 
-// Only the primary HLS files count. Creating the audio directory does not
-// mean the publisher sent any data.
+// wroteSince reports whether FFmpeg wrote any HLS files at or after t.
+// Ignore directories because the audio directory is created before
+// the publisher sends any data.
 func wroteSince(dir string, t time.Time) bool {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
